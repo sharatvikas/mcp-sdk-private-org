@@ -2,7 +2,7 @@
 
 Fake downstream connections are injected via GatewayProxy's
 ``connection_factory`` seam; the end-to-end tests at the bottom use a real
-in-memory MCP server (FastMCP over memory streams) to prove actual
+in-memory MCP server (MCPServer over memory streams) to prove actual
 protocol round-trips through the gateway.
 """
 
@@ -12,8 +12,8 @@ import json
 import time as _time
 
 import pytest
-from mcp.server.fastmcp import FastMCP
-from mcp.shared.memory import create_connected_server_and_client_session
+from mcp.client import Client
+from mcp.server import MCPServer
 from mcp.types import CallToolResult, TextContent, Tool
 
 from mcp_org.health import metrics
@@ -45,7 +45,7 @@ def make_user(email: str = "alice@co", teams: list[str] | None = None) -> Authen
 
 
 def make_tool(name: str) -> Tool:
-    return Tool(name=name, description=f"{name} tool", inputSchema={"type": "object", "properties": {}})
+    return Tool(name=name, description=f"{name} tool", input_schema={"type": "object", "properties": {}})
 
 
 class FakeDownstream(DownstreamConnection):
@@ -74,7 +74,7 @@ class FakeDownstream(DownstreamConnection):
         response = self._responder(name, arguments)
         if isinstance(response, CallToolResult):
             return response
-        return CallToolResult(content=[TextContent(type="text", text=str(response))], isError=False)
+        return CallToolResult(content=[TextContent(type="text", text=str(response))], is_error=False)
 
     def force_unhealthy(self, error: str = "connection refused") -> None:
         self._session = None
@@ -111,9 +111,9 @@ def build_proxy(
 
 
 def error_payload(result: CallToolResult) -> dict:
-    assert result.isError is True
-    assert result.structuredContent is not None
-    return result.structuredContent["error"]
+    assert result.is_error is True
+    assert result.structured_content is not None
+    return result.structured_content["error"]
 
 
 # ─── Routing ─────────────────────────────────────────────────────────────────
@@ -126,7 +126,7 @@ class TestRouting:
 
         result = await proxy.dispatch(make_user(), "runbooks__search_runbooks", {"query": "cpu"})
 
-        assert result.isError is False
+        assert result.is_error is False
         assert fakes["runbooks"].calls[0][0] == "search_runbooks"  # prefix stripped
         assert fakes["runbooks"].calls[0][1] == {"query": "cpu"}
         assert fakes["deploys"].calls == []
@@ -166,8 +166,8 @@ class TestRouting:
         payload = {"rows": [1, 2, 3]}
         downstream_result = CallToolResult(
             content=[TextContent(type="text", text=json.dumps(payload))],
-            structuredContent=payload,
-            isError=False,
+            structured_content=payload,
+            is_error=False,
         )
         fakes = {
             "runbooks": FakeDownstream(SPEC_RUNBOOKS, responder=lambda n, a: downstream_result),
@@ -177,11 +177,11 @@ class TestRouting:
         await proxy.start()
 
         result = await proxy.dispatch(make_user(), "runbooks__anything", {})
-        assert result.structuredContent == payload  # untouched passthrough
+        assert result.structured_content == payload  # untouched passthrough
 
     @pytest.mark.asyncio
     async def test_downstream_iserror_passthrough(self):
-        bad = CallToolResult(content=[TextContent(type="text", text="boom")], isError=True)
+        bad = CallToolResult(content=[TextContent(type="text", text="boom")], is_error=True)
         fakes = {
             "runbooks": FakeDownstream(SPEC_RUNBOOKS, responder=lambda n, a: bad),
             "deploys": FakeDownstream(SPEC_DEPLOYS),
@@ -190,7 +190,7 @@ class TestRouting:
         await proxy.start()
 
         result = await proxy.dispatch(make_user(), "runbooks__x", {})
-        assert result.isError is True
+        assert result.is_error is True
 
     @pytest.mark.asyncio
     async def test_audit_context_propagated_via_meta(self):
@@ -288,7 +288,7 @@ class TestRBACEnforcement:
         await proxy.start()
 
         result = await proxy.dispatch(make_user(), "deploy__trigger_deploy", {})
-        assert result.isError is False
+        assert result.is_error is False
         assert len(fakes["deploys"].calls) == 1
 
     @pytest.mark.asyncio
@@ -339,7 +339,7 @@ class TestRateLimiting:
         r2 = await proxy.dispatch(user, "runbooks__search_runbooks", {})
         r3 = await proxy.dispatch(user, "runbooks__search_runbooks", {})
 
-        assert r1.isError is False and r2.isError is False
+        assert r1.is_error is False and r2.is_error is False
         err = error_payload(r3)
         assert err["code"] == "rate_limited"
         assert err["retry_after_seconds"] > 0
@@ -362,20 +362,20 @@ class TestRateLimiting:
         await proxy.dispatch(user, "runbooks__search_runbooks", {})
         await proxy.dispatch(user, "runbooks__search_runbooks", {})
         denied = await proxy.dispatch(user, "runbooks__search_runbooks", {})
-        assert denied.isError is True
+        assert denied.is_error is True
 
         offset[0] += 3600.0  # one hour later
         refilled = await proxy.dispatch(user, "runbooks__search_runbooks", {})
-        assert refilled.isError is False
+        assert refilled.is_error is False
 
     @pytest.mark.asyncio
     async def test_limits_are_per_principal(self):
         proxy, _ = self._limited_proxy(hourly=1)
         await proxy.start()
 
-        assert (await proxy.dispatch(make_user("a@co"), "runbooks__search_runbooks", {})).isError is False
-        assert (await proxy.dispatch(make_user("a@co"), "runbooks__search_runbooks", {})).isError is True
-        assert (await proxy.dispatch(make_user("b@co"), "runbooks__search_runbooks", {})).isError is False
+        assert (await proxy.dispatch(make_user("a@co"), "runbooks__search_runbooks", {})).is_error is False
+        assert (await proxy.dispatch(make_user("a@co"), "runbooks__search_runbooks", {})).is_error is True
+        assert (await proxy.dispatch(make_user("b@co"), "runbooks__search_runbooks", {})).is_error is False
 
     @pytest.mark.asyncio
     async def test_limits_are_per_tool(self):
@@ -383,9 +383,9 @@ class TestRateLimiting:
         await proxy.start()
         user = make_user()
 
-        assert (await proxy.dispatch(user, "runbooks__search_runbooks", {})).isError is False
-        assert (await proxy.dispatch(user, "runbooks__search_runbooks", {})).isError is True
-        assert (await proxy.dispatch(user, "runbooks__get_runbook", {})).isError is False
+        assert (await proxy.dispatch(user, "runbooks__search_runbooks", {})).is_error is False
+        assert (await proxy.dispatch(user, "runbooks__search_runbooks", {})).is_error is True
+        assert (await proxy.dispatch(user, "runbooks__get_runbook", {})).is_error is False
 
     @pytest.mark.asyncio
     async def test_denials_increment_metrics_counter(self):
@@ -491,7 +491,7 @@ class TestLifecycle:
         await proxy._sync_connections()
         assert proxy.downstream_health()["chaos"]["state"] == "healthy"
         result = await proxy.dispatch(make_user(), "chaos__run_experiment", {})
-        assert result.isError is False
+        assert result.is_error is False
 
         proxy.registry.deregister("chaos")
         await proxy._sync_connections()
@@ -554,8 +554,8 @@ servers:
 
 # ─── End-to-end over real MCP protocol (in-memory) ───────────────────────────
 
-def _echo_downstream() -> FastMCP:
-    server = FastMCP("echo-downstream")
+def _echo_downstream() -> MCPServer:
+    server = MCPServer("echo-downstream")
 
     @server.tool()
     def echo(text: str) -> str:
@@ -570,7 +570,7 @@ class TestEndToEnd:
     async def test_dispatch_through_real_mcp_session(self):
         """Gateway → real ClientSession → real MCP server over memory streams."""
         downstream = _echo_downstream()
-        async with create_connected_server_and_client_session(downstream._mcp_server) as session:
+        async with Client(downstream) as session:
             conn = SessionDownstream(SPEC_RUNBOOKS, session)
             proxy = GatewayProxy(
                 ServerRegistry([SPEC_RUNBOOKS]),
@@ -585,7 +585,7 @@ class TestEndToEnd:
                 assert [t.name for t in tools] == ["runbooks__echo"]
 
                 result = await proxy.dispatch(make_user(), "runbooks__echo", {"text": "hello"})
-                assert result.isError is False
+                assert result.is_error is False
                 assert "echo: hello" in result.content[0].text
             finally:
                 await proxy.stop()
@@ -594,7 +594,7 @@ class TestEndToEnd:
     async def test_full_chain_client_to_gateway_to_downstream(self):
         """MCP client → gateway MCP server → downstream MCP server, all real protocol."""
         downstream = _echo_downstream()
-        async with create_connected_server_and_client_session(downstream._mcp_server) as session:
+        async with Client(downstream) as session:
             conn = SessionDownstream(SPEC_RUNBOOKS, session)
             proxy = GatewayProxy(
                 ServerRegistry([SPEC_RUNBOOKS]),
@@ -606,15 +606,15 @@ class TestEndToEnd:
             proxy.set_default_user(make_user())
             await proxy.start()
             try:
-                async with create_connected_server_and_client_session(proxy.server) as gw_client:
+                async with Client(proxy.server) as gw_client:
                     catalog = await gw_client.list_tools()
                     assert "runbooks__echo" in [t.name for t in catalog.tools]
 
                     result = await gw_client.call_tool("runbooks__echo", {"text": "round trip"})
-                    assert result.isError is False
+                    assert result.is_error is False
                     assert "echo: round trip" in result.content[0].text
 
                     denied = await gw_client.call_tool("ghost__tool", {})
-                    assert denied.isError is True
+                    assert denied.is_error is True
             finally:
                 await proxy.stop()

@@ -85,11 +85,11 @@ As Developer (dev@corp.example, teams=['dev-team']) -> 2 tools:
 ========================================================================
 
 Hammering runbooks__search_runbooks as load-test@corp.example ...
-  call #1: allowed (isError=False)
-  call #2: allowed (isError=False)
-  call #3: allowed (isError=False)
-  call #4: allowed (isError=False)
-  call #5: allowed (isError=False)
+  call #1: allowed (is_error=False)
+  call #2: allowed (is_error=False)
+  call #3: allowed (is_error=False)
+  call #4: allowed (is_error=False)
+  call #5: allowed (is_error=False)
   call #6: RATE LIMITED  code=rate_limited  retry_after=719.988s  limit=5/hour  remaining=0
   full structured error result the client receives:
     {
@@ -112,7 +112,7 @@ Hammering runbooks__search_runbooks as load-test@corp.example ...
    message: Access denied: teams ['dev-team'] may not use server 'metrics' (allowed: ['sre-team'])
 
    For contrast, the same dev IS allowed on the runbooks server:
-   -> runbooks__get_runbook(id='rb-002')  isError=False
+   -> runbooks__get_runbook(id='rb-002')  is_error=False
    {
      "id": "rb-002",
      "title": "Database connection pool exhaustion",

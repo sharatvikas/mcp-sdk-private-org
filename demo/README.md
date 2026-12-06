@@ -26,7 +26,7 @@ MCP servers** as stdio subprocesses:
 | `metrics`  | `metrics`  | `list_metrics`, `query_metric`     | `sre-team`           |
 
 The downstream servers live in [`downstreams/`](./downstreams/) and are ordinary
-FastMCP servers — they know nothing about the gateway.
+MCPServer servers — they know nothing about the gateway.
 
 The demo then walks the full request path:
 

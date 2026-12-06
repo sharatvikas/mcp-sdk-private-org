@@ -1,6 +1,6 @@
 """Minimal downstream MCP server: metrics query service.
 
-A *real* MCP server (FastMCP over stdio). The gateway spawns this as a
+A *real* MCP server (MCPServer over stdio). The gateway spawns this as a
 subprocess and proxies namespaced tool calls (``metrics__*``) to it.
 
 This server is restricted to the ``sre-team`` in the gateway config, so it
@@ -17,9 +17,9 @@ from __future__ import annotations
 import hashlib
 import json
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server import MCPServer
 
-server = FastMCP("metrics-downstream")
+server = MCPServer("metrics-downstream")
 
 METRICS = {
     "payment_service.p99_latency_ms": "p99 request latency for payment-service",

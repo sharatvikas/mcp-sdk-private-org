@@ -40,7 +40,6 @@ import os
 import time
 from collections.abc import Mapping
 from contextlib import asynccontextmanager
-from datetime import timedelta
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -49,9 +48,16 @@ import structlog
 from mcp.client.session import ClientSession
 from mcp.client.sse import sse_client
 from mcp.client.stdio import StdioServerParameters, get_default_environment, stdio_client
-from mcp.server import Server
+from mcp.server import Server, ServerRequestContext
 from mcp.server.stdio import stdio_server
-from mcp.types import CallToolResult, TextContent, Tool
+from mcp.types import (
+    CallToolRequestParams,
+    CallToolResult,
+    ListToolsResult,
+    PaginatedRequestParams,
+    TextContent,
+    Tool,
+)
 
 from mcp_org.health import metrics
 from mcp_org.middleware.audit import AuditLogger
@@ -215,7 +221,7 @@ class DownstreamConnection:
         return await session.call_tool(
             name,
             arguments,
-            read_timeout_seconds=timedelta(seconds=self.spec.request_timeout_seconds),
+            read_timeout_seconds=float(self.spec.request_timeout_seconds),
             meta=meta,
         )
 
@@ -311,12 +317,14 @@ class TransportDownstream(DownstreamConnection):
             ) as (read, write):
                 yield read, write
         elif spec.transport == "streamable-http":
-            from mcp.client.streamable_http import streamablehttp_client
+            from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
 
-            async with streamablehttp_client(
-                spec.url or "", headers=dict(spec.headers) or None
-            ) as (read, write, _get_session_id):
-                yield read, write
+            async with create_mcp_http_client(headers=dict(spec.headers) or None) as http_client:
+                async with streamable_http_client(spec.url or "", http_client=http_client) as (
+                    read,
+                    write,
+                ):
+                    yield read, write
         else:  # pragma: no cover — registry validation prevents this
             raise ValueError(f"Unsupported transport: {spec.transport}")
 
@@ -414,25 +422,23 @@ class GatewayProxy:
         self._hot_reload_task: asyncio.Task[None] | None = None
         self._started = False
 
-        self._app = Server(name)
-        self._register_handlers()
+        self._app = Server(name, on_list_tools=self._on_list_tools, on_call_tool=self._on_call_tool)
 
     # ------------------------------------------------------------------
     # MCP handlers
     # ------------------------------------------------------------------
 
-    def _register_handlers(self) -> None:
-        app = self._app
+    async def _on_list_tools(
+        self, ctx: ServerRequestContext, params: PaginatedRequestParams | None
+    ) -> ListToolsResult:
+        return ListToolsResult(tools=await self.aggregate_tools(self._resolve_user()))
 
-        @app.list_tools()
-        async def _list_tools() -> list[Tool]:
-            return await self.aggregate_tools(self._resolve_user())
-
-        # validate_input=False: the downstream server owns the schema and
-        # validates on its side; the gateway catalog may lag a hot deploy.
-        @app.call_tool(validate_input=False)
-        async def _call_tool(name: str, arguments: dict) -> CallToolResult:
-            return await self.dispatch(self._resolve_user(), name, arguments or {})
+    # No input validation here: the downstream server owns the schema and
+    # validates on its side; the gateway catalog may lag a hot deploy.
+    async def _on_call_tool(
+        self, ctx: ServerRequestContext, params: CallToolRequestParams
+    ) -> CallToolResult:
+        return await self.dispatch(self._resolve_user(), params.name, params.arguments or {})
 
     def _resolve_user(self) -> AuthenticatedUser | None:
         return _current_user.get() or self._default_user
@@ -706,7 +712,7 @@ class GatewayProxy:
             )
 
         duration_ms = (time.monotonic() - start) * 1000
-        metrics.record_call(full_name, duration_ms, success=not result.isError)
+        metrics.record_call(full_name, duration_ms, success=not result.is_error)
         metrics.inc_counter(
             "mcp_gateway_proxied_calls_total",
             help_text="Tool calls proxied to downstream servers",
@@ -714,8 +720,8 @@ class GatewayProxy:
         )
         audit(
             _summarize_result(result),
-            success=not result.isError,
-            error=_summarize_result(result) if result.isError else None,
+            success=not result.is_error,
+            error=_summarize_result(result) if result.is_error else None,
         )
         return result
 
@@ -810,8 +816,8 @@ def _error_result(code: str, message: str, **data: Any) -> CallToolResult:
     payload = {"error": {"code": code, "message": message, **data}}
     return CallToolResult(
         content=[TextContent(type="text", text=json.dumps(payload, indent=2))],
-        structuredContent=payload,
-        isError=True,
+        structured_content=payload,
+        is_error=True,
     )
 
 

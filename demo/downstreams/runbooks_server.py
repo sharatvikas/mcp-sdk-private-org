@@ -1,6 +1,6 @@
 """Minimal downstream MCP server: SRE runbook library.
 
-A *real* MCP server (FastMCP over stdio). The gateway spawns this as a
+A *real* MCP server (MCPServer over stdio). The gateway spawns this as a
 subprocess and proxies namespaced tool calls (``runbooks__*``) to it.
 Nothing here knows about the gateway — it is an ordinary MCP server.
 
@@ -13,9 +13,9 @@ from __future__ import annotations
 
 import json
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server import MCPServer
 
-server = FastMCP("runbooks-downstream")
+server = MCPServer("runbooks-downstream")
 
 # A tiny static runbook index — stand-in for a real doc store / vector index.
 RUNBOOKS: dict[str, dict] = {

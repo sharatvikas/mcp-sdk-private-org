@@ -23,7 +23,7 @@ class PostmortemToolHandler(ToolHandler):
                     "Produces a structured markdown doc with timeline, root cause analysis, "
                     "contributing factors, and action items. Uses Claude claude-opus-4-6 for deep analysis."
                 ),
-                inputSchema={
+                input_schema={
                     "type": "object",
                     "required": ["incident_title", "severity", "impact_summary", "timeline_events"],
                     "properties": {
