@@ -34,7 +34,7 @@ class RunbookToolHandler(ToolHandler):
                     "runbooks for a given symptom, alert name, or error message. "
                     "Uses embeddings for fuzzy matching — works even with paraphrasing."
                 ),
-                inputSchema={
+                input_schema={
                     "type": "object",
                     "required": ["query"],
                     "properties": {
@@ -53,7 +53,7 @@ class RunbookToolHandler(ToolHandler):
             Tool(
                 name="get_runbook",
                 description="Fetch the full content of a specific runbook by name.",
-                inputSchema={
+                input_schema={
                     "type": "object",
                     "required": ["name"],
                     "properties": {
@@ -67,7 +67,7 @@ class RunbookToolHandler(ToolHandler):
             Tool(
                 name="list_runbook_categories",
                 description="List all available runbooks grouped by category prefix.",
-                inputSchema={
+                input_schema={
                     "type": "object",
                     "properties": {},
                 },

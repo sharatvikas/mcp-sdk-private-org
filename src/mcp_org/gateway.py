@@ -8,9 +8,16 @@ import os
 import time
 
 import structlog
-from mcp.server import Server
+from mcp.server import Server, ServerRequestContext
 from mcp.server.stdio import stdio_server
-from mcp.types import TextContent, Tool
+from mcp.types import (
+    CallToolRequestParams,
+    CallToolResult,
+    ListToolsResult,
+    PaginatedRequestParams,
+    TextContent,
+    Tool,
+)
 
 from mcp_org.health import HealthServer
 from mcp_org.health import metrics as _metrics
@@ -46,8 +53,7 @@ class OrgMCPGateway:
             s3_bucket=os.environ.get("MCP_AUDIT_S3_BUCKET"),
         )
         self._rate_limiter = RateLimiter()
-        self._app = Server("org-mcp-gateway")
-        self._register_handlers()
+        self._app = self._build_server()
 
     def _setup_auth(self) -> None:
         auth_mode = os.environ.get("AUTH_MODE", "apikey")
@@ -74,10 +80,7 @@ class OrgMCPGateway:
             }
         self._rbac = TeamBasedRBAC(rules)
 
-    def _register_handlers(self) -> None:
-        app = self._app
-
-        @app.list_tools()
+    def _build_server(self) -> Server:
         async def list_tools() -> list[Tool]:
             user = _current_user.get()
             all_tools = await self._registry.get_all_tools()
@@ -85,7 +88,6 @@ class OrgMCPGateway:
                 return [t for t in all_tools if self._rbac.can_call(user, t.name)]
             return []
 
-        @app.call_tool()
         async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             user = _current_user.get()
             session_id = _current_session.get() or "unknown"
@@ -171,6 +173,22 @@ class OrgMCPGateway:
                     error=str(e),
                 )
                 raise
+
+        async def on_list_tools(
+            ctx: ServerRequestContext, params: PaginatedRequestParams | None
+        ) -> ListToolsResult:
+            return ListToolsResult(tools=await list_tools())
+
+        async def on_call_tool(
+            ctx: ServerRequestContext, params: CallToolRequestParams
+        ) -> CallToolResult:
+            try:
+                content = await call_tool(params.name, params.arguments or {})
+            except Exception as exc:  # v1 behaviour: denials and failures return is_error
+                return CallToolResult(content=[TextContent(type="text", text=str(exc))], is_error=True)
+            return CallToolResult(content=content)
+
+        return Server("org-mcp-gateway", on_list_tools=on_list_tools, on_call_tool=on_call_tool)
 
     async def run_stdio(self) -> None:
         """Run as stdio MCP server (for Claude Desktop single-user)."""

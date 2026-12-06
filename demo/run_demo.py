@@ -33,11 +33,11 @@ sys.path.insert(0, str(SRC))
 os.environ["PATH"] = str(Path(sys.executable).parent) + os.pathsep + os.environ.get("PATH", "")
 
 import structlog  # noqa: E402
+from mcp.types import CallToolResult  # noqa: E402
 
 from mcp_org.middleware.audit import AuditLogger  # noqa: E402
 from mcp_org.middleware.auth import AuthenticatedUser  # noqa: E402
 from mcp_org.proxy import GatewayProxy  # noqa: E402
-from mcp.types import CallToolResult  # noqa: E402
 
 
 def _configure_logging() -> None:
@@ -67,8 +67,8 @@ def result_text(result: CallToolResult) -> str:
 
 
 def error_of(result: CallToolResult) -> dict | None:
-    if result.isError and result.structuredContent:
-        return result.structuredContent.get("error")
+    if result.is_error and result.structured_content:
+        return result.structured_content.get("error")
     return None
 
 
@@ -144,9 +144,9 @@ async def main() -> None:
                 print(f"  call #{i}: RATE LIMITED  code={err['code']}  "
                       f"retry_after={err['retry_after_seconds']}s  limit={err['limit']}/hour  remaining={err['remaining']}")
                 print("  full structured error result the client receives:")
-                print("    " + json.dumps(res.structuredContent, indent=2).replace("\n", "\n    "))
+                print("    " + json.dumps(res.structured_content, indent=2).replace("\n", "\n    "))
                 break
-            print(f"  call #{i}: allowed (isError={res.isError})")
+            print(f"  call #{i}: allowed (is_error={res.is_error})")
 
         # 4) RBAC denial for a principal lacking the role ----------------------
         rule("4. RBAC DENIAL (dev-team principal calling an sre-team-only server)")
@@ -157,7 +157,7 @@ async def main() -> None:
         print(f"   message: {err['message']}")
         print("\n   For contrast, the same dev IS allowed on the runbooks server:")
         ok = await proxy.dispatch(dev, "runbooks__get_runbook", {"id": "rb-002"})
-        print(f"   -> runbooks__get_runbook(id='rb-002')  isError={ok.isError}")
+        print(f"   -> runbooks__get_runbook(id='rb-002')  is_error={ok.is_error}")
         print("   " + result_text(ok).replace("\n", "\n   "))
 
     finally:
