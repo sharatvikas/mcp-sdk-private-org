@@ -23,62 +23,44 @@ This project provides:
 
 ## Architecture: Private Org MCP Server
 
+```mermaid
+flowchart LR
+    subgraph Clients
+        CD["Claude Desktop / Code"]
+        IDE["VS Code / Cursor"]
+    end
+    CD & IDE -- "MCP (stdio)" --> GW
+    subgraph GW["mcp-org gateway (mcp_org.proxy)"]
+        AU["Auth<br/>API key · OIDC JWT"] --> RB["RBAC<br/>team → tool patterns +<br/>server allowed_teams"]
+        RB --> RL["Rate limiter<br/>token bucket per user × tool"]
+        RL --> RT["Router<br/>namespace__tool"]
+        RT --> AL["Audit log<br/>stdout · S3"]
+    end
+    RT -- stdio --> S1["runbooks MCP"]
+    RT -- SSE --> S2["incidents MCP"]
+    RT -- "streamable HTTP" --> S3["deploys MCP"]
+    GW -. "health checks · reconnect/backoff ·<br/>hot-reloaded server registry" .-> S1 & S2 & S3
+    GW --> HM["/healthz · /readyz · /metrics"]
 ```
-┌──────────────────────────────────────────────────────────────────┐
-│                   Enterprise Network                             │
-│                                                                  │
-│   ┌──────────────┐      ┌──────────────────────────────────┐    │
-│   │ Claude Desktop│      │       MCP Gateway Server         │    │
-│   │ (eng laptop) ├──────▶  ┌─────────────────────────────┐ │    │
-│   └──────────────┘  SSE  │  │    Auth Middleware           │ │    │
-│                          │  │  (OIDC/SAML/API key)        │ │    │
-│   ┌──────────────┐       │  ├─────────────────────────────┤ │    │
-│   │ VS Code/Cursor│──────▶  │    Tenant Router             │ │    │
-│   └──────────────┘       │  │  (team → tool namespace)    │ │    │
-│                          │  ├─────────────────────────────┤ │    │
-│   ┌──────────────┐       │  │    Audit Logger              │ │    │
-│   │  Slack Bot   │──────▶  │  (who called what, when)     │ │    │
-│   └──────────────┘       │  ├─────────────────────────────┤ │    │
-│                          │  │    Tool Registry             │ │    │
-│                          │  │  (dynamically loaded)        │ │    │
-│                          │  └──────────────┬──────────────┘ │    │
-│                          └─────────────────┼────────────────┘    │
-│                                            │                      │
-│                          ┌─────────────────▼─────────────────┐   │
-│                          │         Internal Tools             │   │
-│                          │  Jira │ Confluence │ Jenkins │ AWS │   │
-│                          │  Datadog │ Vault │ GitHub │ Slack  │   │
-│                          └────────────────────────────────────┘   │
-└──────────────────────────────────────────────────────────────────┘
-```
+
+Every call carries a correlation ID through auth, routing, the downstream call and the audit record.
 
 ---
 
 ## Key Problems Solved
 
 ### 1. Authentication & Authorization
-```python
-# Drop-in auth middleware
-from mcp_org.middleware import OIDCAuthMiddleware, TeamBasedRBAC
+Pick the auth mode with `AUTH_MODE` (`apikey`, the default, or `oidc` with `OIDC_ISSUER` / `OIDC_CLIENT_ID`). Access is checked twice: per downstream server (`allowed_teams`) and per tool (`fnmatch` patterns on the namespaced name):
 
-server = MCPServer("my-org-mcp")
-
-# OIDC/SSO auth — employees log in with company SSO
-server.add_middleware(OIDCAuthMiddleware(
-    issuer="https://sso.your-org.com",
-    client_id="mcp-server",
-))
-
-# RBAC — control which teams can call which tools
-server.add_middleware(TeamBasedRBAC({
-    "sre-team": ["deploy_*", "get_*", "restart_*"],
-    "dev-team": ["get_*", "search_*"],
-    "security": ["*"],  # full access
-}))
+```yaml
+rbac_rules:
+  sre-team: ["*"]
+  dev-team: ["runbooks__*", "incidents__get_*", "incidents__search_*"]
+  "*":      ["runbooks__search_runbooks"]
 ```
 
 ### 2. Audit Logging
-Every tool invocation is logged with full context:
+Every tool invocation, including denials and rate-limit hits, is logged with full context (`AUDIT_DESTINATION=stdout` or S3 via `MCP_AUDIT_S3_BUCKET`):
 ```json
 {
   "timestamp": "2026-04-08T14:23:01Z",
@@ -92,31 +74,19 @@ Every tool invocation is logged with full context:
 }
 ```
 
-### 3. Multi-Tenant Tool Routing
-Teams get isolated tool namespaces — sre-team gets infra tools, dev-team gets deployment tools:
+### 3. Per-team limits
+Token-bucket rate limits per principal × tool, with team multipliers and per-tool overrides for dangerous operations:
 ```yaml
-# config/tenants.yaml
-tenants:
-  sre-team:
-    tools: [pagerduty, aws, kubernetes, datadog]
-    rate_limit: 100/hour
-  dev-team:
-    tools: [jira, github, deployment-status]
-    rate_limit: 200/hour
+rate_limits:
+  default_hourly: 200
+  team_overrides:
+    sre-team: { hourly_multiplier: 5.0 }
+  tool_overrides:
+    deploy__trigger_deploy: { hourly: 10, burst: 2 }
 ```
 
-### 4. Dynamic Tool Registration
-Tools are loaded from a registry — add new tools without restarting the server:
-```python
-# tools/deploy_service.py
-@mcp_tool(
-    name="deploy_service",
-    description="Deploy a service to Kubernetes via ArgoCD",
-    allowed_teams=["sre-team", "release-team"],
-)
-async def deploy_service(service: str, version: str, environment: str) -> str:
-    ...
-```
+### 4. Dynamic tool and server registration
+Built-in tools are `ToolHandler` subclasses discovered from `mcp_org.tools`. Downstream MCP servers are listed in the gateway config and hot-reloaded: edit the file and the gateway reconciles connections without dropping healthy ones.
 
 ---
 
@@ -289,25 +259,9 @@ It boots the gateway with two real downstream MCP servers and walks the full req
 
 ## Deployment Options
 
-### Option 1: Kubernetes (recommended for orgs)
-```bash
-helm install mcp-org-server ./charts/mcp-org-server \
-  --set auth.oidcIssuer=https://sso.your-org.com \
-  --set audit.destination=s3://mcp-audit-logs \
-  --namespace mcp-platform --create-namespace
-```
+Today the gateway runs as a **stdio MCP server** that clients launch locally (`mcp-org-proxy`, or `mcp-org-gateway` for the built-in tools), with an optional health/metrics HTTP server beside it. Downstream servers can be local processes or remote SSE / streamable-HTTP services.
 
-### Option 2: AWS Lambda + API Gateway (low-traffic)
-```bash
-cd deployments/lambda && terraform apply
-# Provisions: Lambda + API GW + WAF + CloudWatch logs
-```
-
-### Option 3: Standalone SSE Server (small teams)
-```bash
-docker compose up -d
-# Exposes SSE at https://mcp.your-org.internal:8443
-```
+Not built yet (see the roadmap): a remote front door (SSE / streamable HTTP) so one shared gateway serves a whole org, a Helm chart, and container images.
 
 ---
 
@@ -349,12 +303,12 @@ The official SDK handles the protocol. This project handles everything else that
 | Concern | Official SDK | This Project |
 |---------|-------------|--------------|
 | Protocol implementation | ✅ | ✅ (wraps SDK) |
-| Authentication | ❌ | ✅ OIDC/SAML/API key |
+| Authentication | OAuth hooks for remote servers | ✅ OIDC / API key at one gateway |
 | Authorization (RBAC) | ❌ | ✅ Team-based |
 | Audit logging | ❌ | ✅ Structured JSON |
-| Rate limiting | ❌ | ✅ Per-tenant |
+| Rate limiting | ❌ | ✅ Per user × tool, team multipliers |
 | Multi-tenant routing | ❌ | ✅ |
-| Production deployment | ❌ | ✅ K8s/Lambda/Docker |
+| Ops endpoints | ❌ | ✅ health, readiness, Prometheus metrics |
 | Tool hot-reload | ❌ | ✅ |
 
 ---
@@ -370,6 +324,8 @@ The official SDK handles the protocol. This project handles everything else that
 - [x] Federation gateway: namespace routing to downstream MCP servers
 - [x] Downstream server registry with validation + hot reload
 - [x] Downstream health checks with reconnect/backoff
+- [ ] Remote front door (streamable HTTP) for a shared, org-wide gateway
+- [ ] Helm chart + container image
 - [ ] Redis-backed rate limiter for horizontal gateway scaling
 - [ ] SAML 2.0 support
 - [ ] HashiCorp Vault integration for secrets
